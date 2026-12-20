@@ -164,7 +164,7 @@ func (q *RedisQueue) GetByID(ctx context.Context, taskID string) (*Task, error) 
 	return q.fetchTask(ctx, taskID)
 }
 
-// List returns a paginated list of tasks for the given device, 
+// List returns a paginated list of tasks for the given device,
 // ordered by creation time
 func (q *RedisQueue) List(ctx context.Context, serial string, page, limit int) ([]*Task, int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -247,4 +247,15 @@ func (q *RedisQueue) fetchTask(ctx context.Context, taskID string) (*Task, error
 		return nil, fmt.Errorf("unmarshal task %s: %w", taskID, err)
 	}
 	return &t, nil
+}
+
+// RequestSummon coalesces repeated refresh requests across API replicas.
+func (q *RedisQueue) RequestSummon(ctx context.Context, serial string) error {
+	return q.client.Set(ctx, "task:summon:"+serial, "1", q.ttl).Err()
+}
+
+// ConsumeSummon atomically claims a refresh in the CWMP process.
+func (q *RedisQueue) ConsumeSummon(ctx context.Context, serial string) (bool, error) {
+	count, err := q.client.Del(ctx, "task:summon:"+serial).Result()
+	return count > 0, err
 }

@@ -78,11 +78,13 @@ type Task struct {
 // Payload types
 
 type WiFiPayload struct {
-	Band     string `json:"band"` // "2.4" or "5"
-	SSID     string `json:"ssid"`
-	Password string `json:"password"`
-	Channel  int    `json:"channel,omitempty"`
-	Enabled  *bool  `json:"enabled,omitempty"`
+	Band                string `json:"band"` // "2.4" or "5"
+	SSID                string `json:"ssid"`
+	Password            string `json:"password"`
+	Security            string `json:"security"` // "None", "WPA2-PSK", etc.
+	Channel             int    `json:"channel,omitempty"`
+	Enabled             *bool  `json:"enabled,omitempty"`
+	BandSteeringEnabled *bool  `json:"band_steering_enabled,omitempty"` // Enable/disable Band Steering (TP-Link specific)
 }
 
 type WANPayload struct {
@@ -96,6 +98,7 @@ type WANPayload struct {
 	DNS2           string `json:"dns2,omitempty"`
 	VLAN           int    `json:"vlan,omitempty"`
 	MTU            int    `json:"mtu,omitempty"`
+	IPv6Enabled    *bool  `json:"ipv6_enabled,omitempty"`
 }
 
 type LANPayload struct {
@@ -269,6 +272,8 @@ type PortForwardingRule struct {
 // Queue interface
 
 type Queue interface {
+	RequestSummon(ctx context.Context, serial string) error
+	ConsumeSummon(ctx context.Context, serial string) (bool, error)
 	Enqueue(ctx context.Context, task *Task) error
 	DequeuePending(ctx context.Context, serial string) ([]*Task, error)
 	UpdateStatus(ctx context.Context, task *Task) error
