@@ -84,7 +84,7 @@ func NewRouter(
 	pub.HandleFunc("/auth/login", authHandler.Login).Methods(http.MethodPost)
 	pub.HandleFunc("/auth/refresh", authHandler.Refresh).Methods(http.MethodPost)
 
-	// Protected API routes (no auth required)
+	// Protected API routes
 	api := r.PathPrefix("/api/v1").Subrouter()
 	api.Use(middleware.JWTAuth(jwtSvc))
 
@@ -94,6 +94,7 @@ func NewRouter(
 	api.HandleFunc("/devices/{serial}", deviceHandler.Update).Methods(http.MethodPut)
 	api.HandleFunc("/devices/{serial}", deviceHandler.Delete).Methods(http.MethodDelete)
 	api.HandleFunc("/devices/{serial}/parameters", deviceHandler.GetParameters).Methods(http.MethodGet)
+	api.HandleFunc("/devices/{serial}/summon", taskHandler.RequestSummon).Methods(http.MethodPost)
 
 	// Task creation routes
 	api.HandleFunc("/devices/{serial}/tasks/wifi", taskHandler.CreateWifi).Methods(http.MethodPost)

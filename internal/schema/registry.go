@@ -36,7 +36,7 @@ func (r *Registry) LoadDir(root string) error {
 		if err != nil {
 			return fmt.Errorf("walk schema dir: %w", err)
 		}
-		if d.IsDir() || !strings.HasSuffix(path, ".yaml") {
+		if d.IsDir() || !strings.HasSuffix(path, ".yaml") || d.Name() == "driver.yaml" || strings.HasPrefix(d.Name(), "provision_") {
 			return nil
 		}
 

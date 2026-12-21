@@ -702,6 +702,7 @@ function renderInfoTab(dev) {
           <div class="card-body p-0">
             <table class="table table-sm mb-0">
               ${row('Uptime', dev.uptime_seconds ? fmtUptime(dev.uptime_seconds) : null)}
+              ${row('CPU', dev.cpu_usage == null ? null : String(dev.cpu_usage) + '%')}
               ${row('RAM (Uso/Total)', dev.ram_total ? fmtRam(dev.ram_total, dev.ram_free) : null)}
               ${row('URL ACS', escHtml(dev.acs_url))}
               ${row('IP LAN', escHtml(dev.ip_address))}
@@ -732,31 +733,33 @@ function renderNetworkTab(dev) {
   const row = (label, val) =>
     `<tr><td class="text-muted small fw-semibold" style="width:180px">${label}</td><td>${escHtml(String(val||''))}</td></tr>`;
 
-  const wanCard = dev.wan ? `
+  const wans = dev.wans?.length ? dev.wans : (dev.wan ? [dev.wan] : []);
+  const wanCard = wans.length ? wans.map(wan => `
     <div class="col-md-6">
       <div class="card border-0 shadow-sm">
         <div class="card-header bg-white fw-semibold small"><i class="bi bi-globe me-1 text-primary"></i>WAN</div>
         <div class="card-body p-0">
           <table class="table table-sm mb-0">
-            ${row('Status', dev.wan.link_status)}
-            ${row('Tipo', dev.wan.connection_type)}
-            ${row('IP', dev.wan.ip_address)}
-            ${row('Máscara', dev.wan.subnet_mask)}
-            ${row('Gateway', dev.wan.gateway)}
-            ${row('DNS 1', dev.wan.dns1)}
-            ${row('DNS 2', dev.wan.dns2)}
-            ${row('MAC', dev.wan.mac_address)}
-            ${row('MTU', dev.wan.mtu || null)}
-            ${row('Uptime WAN', dev.wan.uptime_seconds ? fmtUptime(dev.wan.uptime_seconds) : null)}
-            ${dev.wan.pppoe_username ? row('Usuário PPPoE', dev.wan.pppoe_username) : ''}
+            ${row('Status', wan.link_status)}
+            ${row('Tipo', wan.connection_type)}
+            ${row('Serviço', wan.service_type)}
+            ${row('IP', wan.ip_address)}
+            ${row('Máscara', wan.subnet_mask)}
+            ${row('Gateway', wan.gateway)}
+            ${row('DNS 1', wan.dns1)}
+            ${row('DNS 2', wan.dns2)}
+            ${row('MAC', wan.mac_address)}
+            ${row('MTU', wan.mtu || null)}
+            ${row('Uptime WAN', wan.uptime_seconds ? fmtUptime(wan.uptime_seconds) : null)}
+            ${wan.pppoe_username ? row('Usuário PPPoE', wan.pppoe_username) : ''}
           </table>
         </div>
-        ${dev.wan.bytes_sent || dev.wan.bytes_received ? `
+        ${wan.bytes_sent || wan.bytes_received ? `
         <div class="card-footer bg-white border-top">
-          <small class="text-muted">Tráfego  Enviado: ${fmtBytes(dev.wan.bytes_sent)} · Recebido: ${fmtBytes(dev.wan.bytes_received)}</small>
+          <small class="text-muted">Tráfego  Enviado: ${fmtBytes(wan.bytes_sent)} · Recebido: ${fmtBytes(wan.bytes_received)}</small>
         </div>` : ''}
       </div>
-    </div>` : `
+    </div>`).join('') : `
     <div class="col-md-6">
       <div class="card border-0 shadow-sm">
         <div class="card-header bg-white fw-semibold small"><i class="bi bi-globe me-1 text-primary"></i>WAN</div>
@@ -802,6 +805,7 @@ function renderNetworkTab(dev) {
             ${row('Largura', wifi.channel_width)}
             ${row('Padrão', wifi.standard)}
             ${row('Segurança', wifi.security_mode)}
+            ${wifi.band_steering_enabled == null ? '' : row('Band steering', wifi.band_steering_enabled ? 'Ativado' : 'Desativado')}
             ${row('Potência TX', wifi.tx_power ? wifi.tx_power + ' dBm' : null)}
             ${row('Clientes', wifi.connected_clients != null ? wifi.connected_clients : null)}
           </table>
@@ -860,6 +864,7 @@ async function loadHosts() {
         <td>${escHtml(h.ip||'')}</td>
         <td>${escHtml(h.hostname||'')}</td>
         <td><span class="badge ${h.interface==='WiFi'||h.interface==='2.4GHz'||h.interface==='5GHz'?'bg-warning text-dark':'bg-secondary'}">${escHtml(h.interface||'')}</span></td>
+        <td>${h.rssi == null ? '—' : escHtml(String(h.rssi)) + ' dBm'}</td>
         <td>${h.active
           ? '<span class="badge badge-online"><span class="status-dot dot-online"></span>Ativo</span>'
           : '<span class="badge badge-offline">Inativo</span>'}</td>
@@ -877,7 +882,7 @@ async function loadHosts() {
         <div class="card-body p-0">
           <table class="table table-sm table-hover align-middle mb-0">
             <thead><tr>
-              <th>MAC</th><th>IP</th><th>Hostname</th><th>Interface</th><th>Status</th><th>Lease</th>
+              <th>MAC</th><th>IP</th><th>Hostname</th><th>Interface</th><th>RSSI</th><th>Status</th><th>Lease</th>
             </tr></thead>
             <tbody>${rows}</tbody>
           </table>
@@ -892,6 +897,18 @@ async function loadHosts() {
 // ─────────────────────────────────────────────────────────────
 //  Tab: Parameters
 // ─────────────────────────────────────────────────────────────
+async function requestParameterRefresh(button) {
+  button.disabled = true;
+  try {
+    await API.post(`/devices/${encodeURIComponent(S.currentSerial)}/summon`, {});
+    toast('Leitura agendada para o próximo contato do dispositivo.');
+  } catch (e) {
+    toast(e.message, 'danger');
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function loadParams() {
   const el = document.getElementById('tab-params');
   if (el.dataset.loaded) return;
@@ -901,7 +918,10 @@ async function loadParams() {
 
     el.innerHTML = `
       <div class="card border-0 shadow-sm">
-        <div class="card-header bg-white d-flex justify-content-between align-items-center">
+        <div class="card-header bg-white d-flex flex-wrap gap-2 justify-content-between align-items-center">
+          <button type="button" class="btn btn-sm btn-outline-primary" onclick="requestParameterRefresh(this)">
+            <i class="bi bi-arrow-clockwise me-1"></i>Agendar leitura completa
+          </button>
           <span class="fw-semibold small">Parâmetros TR-069 (${entries.length})</span>
           <input class="form-control form-control-sm w-auto" id="param-search"
                  placeholder="Filtrar…" oninput="filterParams()" style="max-width:240px">

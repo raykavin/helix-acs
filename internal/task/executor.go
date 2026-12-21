@@ -238,9 +238,19 @@ func (e *Executor) BuildGetParams(ctx context.Context, t *Task, mapper datamodel
 		return names, nil
 
 	case TypeConnectedDevices:
-		// Fetch the entire Hosts sub-tree; the response will contain all
-		// Host.{i}.* parameters which we parse into ConnectedHost structs.
-		return []string{mapper.HostsBasePath()}, nil
+		// Fetch Hosts sub-tree and WiFi associated devices for RSSI.
+		// TR-181: Device.WiFi.AccessPoint.{i}.AssociatedDevice.{i}.SignalStrength
+		// TR-098: InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.AssociatedDevice.{i}.{RSSI|SignalStrength}
+		paths := []string{mapper.HostsBasePath()}
+		if mapper.SupportsWiFiAccessPoint() {
+			// TR-181: fetch AccessPoint subtree for RSSI via AssociatedDevice ref.
+			paths = append(paths, "Device.WiFi.AccessPoint.")
+		} else {
+			// TR-098: fetch all WLANConfiguration AssociatedDevice subtrees
+			// to cross-reference host MACs with RSSI values.
+			paths = append(paths, "InternetGatewayDevice.LANDevice.1.WLANConfiguration.")
+		}
+		return paths, nil
 
 	case TypeCPEStats:
 		return buildCPEStatsPaths(mapper), nil

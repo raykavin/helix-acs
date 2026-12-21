@@ -296,7 +296,13 @@ Acesse `http://localhost:8080` no navegador. As credenciais de acesso são as me
 | Dispositivos | Listagem com filtros, detalhes de cada CPE, parâmetros TR-069 e histórico de tarefas |
 | Saúde do sistema | Estado de conectividade com MongoDB e Redis |
 
-Na tela de detalhes de um dispositivo é possível criar tarefas, editar tags e visualizar todos os parâmetros retornados pela CPE no último Inform.
+Na tela de detalhes de um dispositivo é possível criar tarefas, editar tags e visualizar os parâmetros coletados pela CPE.
+
+Na aba **Parâmetros**, use **Agendar leitura completa** para solicitar a árvore TR-069 no próximo Inform. A API registra o pedido no Redis e o processo CWMP consulta os nomes e lê os valores em lotes. Solicitações repetidas antes do próximo contato geram uma única leitura e expiram conforme o TTL da fila. As tarefas pendentes continuam após a leitura.
+
+A atualização parcial do painel ocorre no máximo uma vez a cada dois minutos por dispositivo e processo CWMP, salvo após tarefas de configuração. O MongoDB preserva parâmetros ausentes em Informs parciais. O monitor de presença marca o dispositivo como offline após três intervalos de Inform sem contato. Configure `application.acs.inform_interval` em minutos de acordo com os equipamentos.
+
+Os drivers em `schemas/vendors` definem os fluxos de WAN e Wi-Fi para C-DATA, FiberHome, Huawei, Ruijie, TP-Link e ZTE. Mantenha a pasta `schemas` atualizada no processo CWMP, inclusive ao usar volumes Docker. Valide os caminhos e fluxos no modelo e firmware de destino antes de executar tarefas de escrita. O campo `wans` lista as conexões detectadas e `wan` mantém a conexão principal para os clientes existentes.
 
 ## API REST
 
@@ -335,6 +341,7 @@ Resposta:
 | GET | `/api/v1/devices/{serial}` | Retorna um dispositivo pelo número de série |
 | PUT | `/api/v1/devices/{serial}` | Atualiza metadados (tags, alias) |
 | DELETE | `/api/v1/devices/{serial}` | Remove um dispositivo |
+| POST | `/api/v1/devices/{serial}/summon` | Agenda leitura completa no próximo Inform (HTTP 202) |
 | GET | `/api/v1/devices/{serial}/parameters` | Retorna todos os parâmetros TR-069 da CPE |
 
 **Filtros disponíveis em `GET /api/v1/devices`:**
@@ -376,8 +383,8 @@ As tarefas são enfileiradas no Redis e entregues à CPE na próxima sessão Inf
 
 | Tipo | Rota | Payload principal |
 |---|---|---|
-| Wi-Fi | `POST .../tasks/wifi` | `band`, `ssid`, `password`, `channel`, `enabled` |
-| WAN | `POST .../tasks/wan` | `connection_type` (pppoe/dhcp/static), `username`, `password`, `ip_address`, `vlan`, `mtu` |
+| Wi-Fi | `POST .../tasks/wifi` | `band`, `ssid`, `password`, `channel`, `enabled`, `security`, `band_steering_enabled` (conforme driver) |
+| WAN | `POST .../tasks/wan` | `connection_type` (pppoe/dhcp/static), `username`, `password`, `ip_address`, `vlan`, `mtu`, `ipv6_enabled` (conforme driver) |
 | LAN / DHCP | `POST .../tasks/lan` | `dhcp_enabled`, `ip_address`, `subnet_mask`, `dhcp_start`, `dhcp_end` |
 | Senha web | `POST .../tasks/web-admin` | `password` |
 | Set Parameters | `POST .../tasks/parameters` | `parameters` (mapa de caminho TR-069 para valor) |

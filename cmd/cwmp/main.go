@@ -84,6 +84,7 @@ func run(ctx context.Context, cfg config.ConfigProvider, appLogger l.Logger) err
 	schemaReg := initSchemaRegistry(acsConfig.GetSchemasDir(), appLogger)
 	cwmpSrv := initCWMPServer(deviceSvc, taskQueue, acsConfig, appLogger, schemaReg)
 
+	cwmpSrv.StartPresenceMonitor(ctx)
 	return wiring.ServeHTTP(ctx, fmt.Sprintf(":%d", acsConfig.GetListenPort()), "CWMP", cwmpSrv.Router(), appLogger)
 }
 
@@ -106,6 +107,11 @@ func initCWMPServer(
 	appLogger l.Logger,
 	schemaReg *schema.Registry,
 ) *cwmpserver.Server {
+	drivers := schema.NewDeviceDriverRegistry()
+	if err := drivers.LoadDir(acs.GetSchemasDir()); err != nil {
+		appLogger.WithError(err).Warn("Could not load device drivers, using built-in mappers")
+		drivers = schema.NewDeviceDriverRegistry()
+	}
 	handler := cwmpserver.NewHandler(
 		deviceSvc,
 		taskQueue,
@@ -114,7 +120,7 @@ func initCWMPServer(
 		acs.GetPassword(),
 		acs.GetURL(),
 		acs.GetInformInterval(),
-		schemaReg,
+		schemaReg, drivers,
 	)
 	digestAuth := auth.NewDigestAuth(appLogger, "ACS", acs.GetUsername(), acs.GetPassword())
 	return cwmpserver.NewServer(handler, digestAuth, appLogger)

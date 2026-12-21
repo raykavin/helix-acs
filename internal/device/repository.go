@@ -62,20 +62,36 @@ func (r *mongoRepository) Upsert(ctx context.Context, req *UpsertRequest) (*Devi
 		"serial":        req.Serial,
 		"oui":           req.OUI,
 		"manufacturer":  req.Manufacturer,
-		"model_name":    req.ModelName,
 		"product_class": req.ProductClass,
 		"data_model":    req.DataModel,
 		"schema":        req.Schema,
-		"ip_address":    req.IPAddress,
-		"wan_ip":        req.WANIP,
-		"sw_version":    req.SWVersion,
-		"hw_version":    req.HWVersion,
 		"bl_version":    req.BLVersion,
-		"parameters":    req.Parameters,
-		"online":        true,
-		"last_inform":   now,
-		"updated_at":    now,
+
+		"online":      true,
+		"last_inform": now,
+		"updated_at":  now,
 	}
+	// Only overwrite ip_address/wan_ip when the Inform provides a non-empty value;
+	// otherwise summon-derived values (from UpdateInfo) would be erased on every Inform
+	// for devices that report minimal params (e.g. Ruijie EW3000P — only 7 Inform params).
+	if req.IPAddress != "" {
+		setFields["ip_address"] = req.IPAddress
+	}
+	if req.WANIP != "" {
+		setFields["wan_ip"] = req.WANIP
+	}
+	// Only overwrite these fields when the Inform provides non-empty values;
+	// otherwise summon-based values (UpdateInfo) would be erased on every Inform.
+	if req.ModelName != "" {
+		setFields["model_name"] = req.ModelName
+	}
+	if req.SWVersion != "" {
+		setFields["sw_version"] = req.SWVersion
+	}
+	if req.HWVersion != "" {
+		setFields["hw_version"] = req.HWVersion
+	}
+
 	// Only overwrite system fields when the CPE reports them.
 	if req.UptimeSeconds > 0 {
 		setFields["uptime_seconds"] = req.UptimeSeconds
@@ -90,13 +106,15 @@ func (r *mongoRepository) Upsert(ctx context.Context, req *UpsertRequest) (*Devi
 		setFields["acs_url"] = req.ACSURL
 	}
 
-	update := bson.M{
-		"$set": setFields,
-		"$setOnInsert": bson.M{
-			"created_at": now,
-			"tags":       []string{},
-		},
+	// The pipeline merges literal TR-069 keys (including dots) in one write.
+	// Wrap device-supplied values so MongoDB never interprets them as expressions.
+	for key, value := range setFields {
+		setFields[key] = bson.M{"$literal": value}
 	}
+	setFields["created_at"] = bson.M{"$ifNull": bson.A{"$created_at", now}}
+	setFields["tags"] = bson.M{"$ifNull": bson.A{"$tags", bson.A{}}}
+	setFields["parameters"] = mergeParameterFields(req.Parameters)
+	update := mongo.Pipeline{bson.D{{Key: "$set", Value: setFields}}}
 
 	opts := options.FindOneAndUpdate().
 		SetUpsert(true).
@@ -117,8 +135,43 @@ func (r *mongoRepository) UpdateInfo(ctx context.Context, serial string, upd Inf
 
 	setFields := bson.M{"updated_at": time.Now().UTC()}
 
-	if upd.WAN != nil {
-		setFields["wan"] = upd.WAN
+	if upd.UptimeSeconds != nil {
+		setFields["uptime_seconds"] = *upd.UptimeSeconds
+	}
+	if upd.RAMTotal != nil {
+		setFields["ram_total"] = *upd.RAMTotal
+	}
+	if upd.RAMFree != nil {
+		setFields["ram_free"] = *upd.RAMFree
+	}
+	if upd.CPUUsage != nil {
+		setFields["cpu_usage"] = *upd.CPUUsage
+	}
+	if upd.ACSURL != nil {
+		setFields["acs_url"] = *upd.ACSURL
+	}
+	if upd.IPAddress != nil {
+		setFields["ip_address"] = *upd.IPAddress
+	}
+	if upd.WANIP != nil {
+		setFields["wan_ip"] = *upd.WANIP
+	}
+	if upd.ModelName != nil && *upd.ModelName != "" {
+		setFields["model_name"] = *upd.ModelName
+	}
+	if upd.SWVersion != nil && *upd.SWVersion != "" {
+		setFields["sw_version"] = *upd.SWVersion
+	}
+	if upd.HWVersion != nil && *upd.HWVersion != "" {
+		setFields["hw_version"] = *upd.HWVersion
+	}
+	if upd.WANs != nil {
+		setFields["wans"] = upd.WANs
+		if len(upd.WANs) > 0 {
+			setFields["wan"] = upd.WANs[0]
+		} else {
+			setFields["wan"] = nil
+		}
 	}
 	if upd.LAN != nil {
 		setFields["lan"] = upd.LAN
@@ -231,6 +284,26 @@ func (r *mongoRepository) Delete(ctx context.Context, serial string) error {
 	return err
 }
 
+// MarkStaleOffline sets online=false for all devices whose last_inform is
+// older than olderThan. Returns the number of documents updated.
+func (r *mongoRepository) MarkStaleOffline(ctx context.Context, olderThan time.Time) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	res, err := r.col.UpdateMany(
+		ctx,
+		bson.M{
+			"online":      true,
+			"last_inform": bson.M{"$lt": olderThan},
+		},
+		bson.M{"$set": bson.M{"online": false, "updated_at": time.Now().UTC()}},
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.ModifiedCount, nil
+}
+
 // SetOnline updates the online status of a device.
 func (r *mongoRepository) SetOnline(ctx context.Context, serial string, online bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -244,20 +317,33 @@ func (r *mongoRepository) SetOnline(ctx context.Context, serial string, online b
 	return err
 }
 
-// UpdateParameters merges the given parameters map into the device's stored parameters.
+// UpdateParameters replaces the device's stored parameters map with the given map.
 func (r *mongoRepository) UpdateParameters(ctx context.Context, serial string, params map[string]string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	setFields := bson.M{"updated_at": time.Now().UTC()}
-	for k, v := range params {
-		setFields["parameters."+k] = v
-	}
-
 	_, err := r.col.UpdateOne(
 		ctx,
 		bson.M{"serial": serial},
-		bson.M{"$set": setFields},
+		bson.M{"$set": bson.M{
+			"parameters": params,
+			"updated_at": time.Now().UTC(),
+		}},
 	)
+	return err
+}
+
+func mergeParameterFields(params map[string]string) bson.M {
+	return bson.M{"$mergeObjects": bson.A{"$parameters", bson.M{"$literal": params}}}
+}
+
+// MergeParameters updates just the reported keys without losing concurrent Informs.
+func (r *mongoRepository) MergeParameters(ctx context.Context, serial string, params map[string]string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	update := mongo.Pipeline{bson.D{{Key: "$set", Value: bson.M{
+		"parameters": mergeParameterFields(params), "updated_at": time.Now().UTC(),
+	}}}}
+	_, err := r.col.UpdateOne(ctx, bson.M{"serial": serial}, update)
 	return err
 }
